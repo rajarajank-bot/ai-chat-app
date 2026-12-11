@@ -14,3 +14,4 @@ A full-stack AI chat application built with FastAPI, PostgreSQL, SQLAlchemy, and
    ```bash
    python -m venv venv
    source venv/Scripts/activate
+- Verified end-to-end streaming and automated tests.
