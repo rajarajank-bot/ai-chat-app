@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI Chat Application</title>
+    <style>
+        * { box-sizing: border-box; margin: 0; padding: 0; font-family: Arial, sans-serif; }
+        body { display: flex; height: 100vh; background: #f4f6f9; color: #222; }
+        #sidebar { width: 280px; background: #1e293b; color: #fff; display: flex; flex-direction: column; padding: 16px; }
+        #sidebar h2 { font-size: 18px; margin-bottom: 12px; }
+        .settings-box { margin-bottom: 14px; }
+        .settings-box label { font-size: 12px; color: #94a3b8; display: block; margin-bottom: 4px; }
+        .settings-box input { width: 100%; padding: 8px; border-radius: 4px; border: 1px solid #475569; background: #0f172a; color: #fff; }
+        button { cursor: pointer; border: none; border-radius: 4px; padding: 10px 14px; font-weight: bold; }
+        #new-chat-btn { background: #3b82f6; color: white; width: 100%; margin-bottom: 14px; }
+        #new-chat-btn:hover { background: #2563eb; }
+        #session-list { flex: 1; overflow-y: auto; list-style: none; }
+        .session-item { display: flex; justify-content: space-between; align-items: center; padding: 10px; margin-bottom: 6px; background: #334155; border-radius: 4px; cursor: pointer; font-size: 14px; }
+        .session-item.active { background: #2563eb; }
+        .del-btn { background: #ef4444; color: white; padding: 4px 8px; font-size: 11px; margin-left: 8px; }
+        #usage-box { margin-top: 12px; padding: 10px; background: #0f172a; border-radius: 4px; font-size: 12px; color: #cbd5e1; }
+        #main { flex: 1; display: flex; flex-direction: column; }
+        #header { padding: 14px 20px; background: #fff; border-bottom: 1px solid #e2e8f0; display: flex; justify-content: space-between; align-items: center; }
+        #status-banner { display: none; padding: 10px 20px; background: #fee2e2; color: #b91c1c; font-weight: bold; border-bottom: 1px solid #fecaca; }
+        #messages { flex: 1; padding: 20px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+        .msg { max-width: 75%; padding: 12px 16px; border-radius: 8px; line-height: 1.5; white-space: pre-wrap; }
+        .msg.user { align-self: flex-end; background: #2563eb; color: #fff; }
+        .msg.assistant { align-self: flex-start; background: #fff; border: 1px solid #e2e8f0; color: #1e293b; }
+        #input-area { padding: 16px 20px; background: #fff; border-top: 1px solid #e2e8f0; display: flex; gap: 10px; }
+        #message-input { flex: 1; padding: 12px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 15px; }
+        #send-btn { background: #10b981; color: white; }
+        #stop-btn { background: #ef4444; color: white; display: none; }
+    </style>
+</head>
+<body>
+    <div id="sidebar">
+        <h2>AI Chat Workspace</h2>
+        <div class="settings-box">
+            <label for="api-key-input">API Key (Settings)</label>
+            <input type="password" id="api-key-input" value="user1_secret_key_123" placeholder="Enter API Key">
+        </div>
+        <button id="new-chat-btn" onclick="createSession()">+ New Chat</button>
+        <ul id="session-list"></ul>
+        <div id="usage-box">Usage: Loading...</div>
+    </div>
+
+    <div id="main">
+        <div id="header">
+            <strong id="chat-title">Select or create a session</strong>
+            <span id="loading-indicator" style="display:none; color:#2563eb; font-weight:bold;">Streaming response...</span>
+        </div>
+        <div id="status-banner"></div>
+        <div id="messages"></div>
+        <div id="input-area">
+            <input type="text" id="message-input" placeholder="Type your message here..." onkeypress="if(event.key==='Enter') sendMessage()">
+            <button id="send-btn" onclick="sendMessage()">Send</button>
+            <button id="stop-btn" onclick="stopGenerating()">Stop Generating</button>
+        </div>
+    </div>
+
+    <script>
+        const API_BASE = "http://127.0.0.1:8000";
+        let currentSessionId = null;
+        let abortController = null;
+
+        function getHeaders() {
+            return {
+                "Content-Type": "application/json",
+                "X-API-Key": document.getElementById("api-key-input").value.trim()
+            };
+        }
+
+        function showError(msg) {
+            const banner = document.getElementById("status-banner");
+            banner.textContent = msg;
+            banner.style.display = "block";
+        }
+
+        function clearError() {
+            const banner = document.getElementById("status-banner");
+            banner.style.display = "none";
+        }
+
+        async function loadSessions() {
+            clearError();
+            try {
+                const res = await fetch(`${API_BASE}/sessions`, { headers: getHeaders() });
+                if (!res.ok) {
+                    const err = await res.json();
+                    showError(`Error (${res.status}): ${err.detail || "Failed to load sessions"}`);
+                    return;
+                }
+                const sessions = await res.json();
+                const list = document.getElementById("session-list");
+                list.innerHTML = "";
+                sessions.forEach(s => {
+                    const li = document.createElement("li");
+                    li.className = "session-item" + (s.id === currentSessionId ? " active" : "");
+                    li.innerHTML = `<span onclick="selectSession('${s.id}', '${s.title.replace(/'/g, "\\'")}')">${s.title}</span>
+                                    <button class="del-btn" onclick="deleteSession(event, '${s.id}')">X</button>`;
+                    list.appendChild(li);
+                });
+                loadUsage();
+            } catch (e) {
+                showError("Backend connection error. Make sure FastAPI server is running.");
+            }
+        }
+
+        async function loadUsage() {
+            try {
+                const res = await fetch(`${API_BASE}/usage`, { headers: getHeaders() });
+                if (res.ok) {
+                    const data = await res.json();
+                    document.getElementById("usage-box").innerHTML =
+                        `Messages: ${data.total_messages} | Tokens: ${data.total_tokens} | Cost: $${data.total_cost_usd}`;
+                }
+            } catch (e) {}
+        }
+
+        async function createSession() {
+            clearError();
+            const res = await fetch(`${API_BASE}/sessions`, {
+                method: "POST",
+                headers: getHeaders(),
+                body: JSON.stringify({ title: "New Chat" })
+            });
+            if (!res.ok) {
+                const err = await res.json();
+                showError(`Error (${res.status}): ${err.detail}`);
+                return;
+            }
+            const session = await res.json();
+            currentSessionId = session.id;
+            document.getElementById("chat-title").textContent = session.title;
+            document.getElementById("messages").innerHTML = "";
+            await loadSessions();
+        }
+
+        async function selectSession(id, title) {
+            clearError();
+            currentSessionId = id;
+            document.getElementById("chat-title").textContent = title;
+            await loadSessions();
+            const res = await fetch(`${API_BASE}/sessions/${id}/messages`, { headers: getHeaders() });
+            if (!res.ok) return;
+            const msgs = await res.json();
+            const container = document.getElementById("messages");
+            container.innerHTML = "";
+            msgs.forEach(m => appendMessage(m.role, m.content));
+        }
+
+        async function deleteSession(event, id) {
+            event.stopPropagation();
+            await fetch(`${API_BASE}/sessions/${id}`, { method: "DELETE", headers: getHeaders() });
+            if (currentSessionId === id) {
+                currentSessionId = null;
+                document.getElementById("chat-title").textContent = "Select or create a session";
+                document.getElementById("messages").innerHTML = "";
+            }
+            await loadSessions();
+        }
+
+        function appendMessage(role, text) {
+            const container = document.getElementById("messages");
+            const div = document.createElement("div");
+            div.className = `msg ${role}`;
+            div.textContent = text;
+            container.appendChild(div);
+            container.scrollTop = container.scrollHeight;
+            return div;
+        }
+
+        function stopGenerating() {
+            if (abortController) {
+                abortController.abort();
+                abortController = null;
+            }
+        }
+
+        async function sendMessage() {
+            clearError();
+            const input = document.getElementById("message-input");
+            const text = input.value.trim();
+            if (!text) return;
+
+            if (!currentSessionId) {
+                await createSession();
+            }
+
+            input.value = "";
+            appendMessage("user", text);
+            const assistantDiv = appendMessage("assistant", "");
+
+            document.getElementById("loading-indicator").style.display = "inline";
+            document.getElementById("send-btn").style.display = "none";
+            document.getElementById("stop-btn").style.display = "inline";
+
+            abortController = new AbortController();
+
+            try {
+                const res = await fetch(`${API_BASE}/sessions/${currentSessionId}/chat`, {
+                    method: "POST",
+                    headers: getHeaders(),
+                    body: JSON.stringify({ content: text }),
+                    signal: abortController.signal
+                });
+
+                if (!res.ok) {
+                    const err = await res.json();
+                    assistantDiv.remove();
+                    if (res.status === 429) {
+                        const retryAfter = res.headers.get("Retry-After") || "3600";
+                        showError(`Rate Limit Exceeded (429): ${err.detail}. Retry after ${retryAfter} seconds.`);
+                    } else {
+                        showError(`Error (${res.status}): ${err.detail}`);
+                    }
+                    return;
+                }
+
+                const reader = res.body.getReader();
+                const decoder = new TextDecoder();
+                while (true) {
+                    const { done, value } = await reader.read();
+                    if (done) break;
+                    assistantDiv.textContent += decoder.decode(value, { stream: true });
+                    const container = document.getElementById("messages");
+                    container.scrollTop = container.scrollHeight;
+                }
+            } catch (e) {
+                if (e.name === "AbortError") {
+                    assistantDiv.textContent += "\n[Generation stopped by user]";
+                } else {
+                    showError("Network error occurred while streaming response.");
+                }
+            } finally {
+                document.getElementById("loading-indicator").style.display = "none";
+                document.getElementById("send-btn").style.display = "inline";
+                document.getElementById("stop-btn").style.display = "none";
+                abortController = null;
+                await loadSessions();
+            }
+        }
+
+        document.getElementById("api-key-input").addEventListener("change", loadSessions);
+        window.onload = loadSessions;
+    </script>
+</body>
+</html>
